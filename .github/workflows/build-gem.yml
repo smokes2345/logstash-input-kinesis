@@ -1,54 +1,50 @@
-# Builds the platform-java plugin gem on every push (any branch) and on
-# every pull request. The gem artifact is published only from runs on
-# main. This is a JRuby Logstash plugin (the gemspec sets
-# spec.platform = 'java'), so the job runs under JRuby: MRI cannot resolve
-# the java-platform logstash-core gem during bundle install. `rake build`
-# first vendors the required JARs (the Rakefile wires build -> install_jars,
-# which downloads them through jar-dependencies/Maven and needs a JDK), then
-# packages pkg/logstash-input-kinesis-<version>-java.gem, which the job
-# uploads as a workflow artifact.
+# Build the logstash-input-kinesis gem (JRuby, java-platform gem).
+#
+# The Rakefile wires `build` to `install_jars`, so `bundle exec rake build`
+# vendors the Kinesis/AWS jars into vendor/ before packaging — a plain
+# `gem build` would ship a gem with an empty vendor/ directory. The built
+# gem is uploaded as a workflow artifact from pkg/.
 
 name: Build Gem
 
 on:
-  # No branch filter: the gem is built on every branch and every PR.
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   build:
+    name: Build gem
     runs-on: ubuntu-latest
     steps:
-      - name: Check out repository
+      - name: Checkout
         uses: actions/checkout@v4
 
-      # jar-dependencies vendors the JARs by shelling out to Maven, which
-      # needs a JDK on PATH/JAVA_HOME.
-      - name: Set up JDK
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      # bundler-cache: true runs `bundle install` (the repo has a Gemfile)
-      # with dependency caching enabled.
-      - name: Set up JRuby
+      - name: Set up JRuby with bundler caching
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: jruby
           bundler-cache: true
 
-      - name: Build the gem (vendor JARs, then package)
+      - name: Build gem
         run: bundle exec rake build
 
-      # Publish (upload the gem as a workflow artifact) only from main;
-      # other branches and PRs only verify the gem builds.
-      - name: Publish gem artifact (main only)
-        if: github.ref == 'refs/heads/main'
+      - name: Upload gem artifact
         uses: actions/upload-artifact@v4
         with:
           name: logstash-input-kinesis-gem
