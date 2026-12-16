@@ -4,6 +4,15 @@
 # vendors the Kinesis/AWS jars into vendor/ before packaging — a plain
 # `gem build` would ship a gem with an empty vendor/ directory. The built
 # gem is uploaded as a workflow artifact from pkg/.
+#
+# Dependencies cannot be resolved from rubygems.org alone: the gemspec
+# requires logstash-core >= 8.9.0, but rubygems.org only publishes
+# logstash-core up to 7.x. The Gemfile therefore resolves logstash-core and
+# logstash-core-plugin-api from a Logstash source checkout via
+# LOGSTASH_SOURCE=1 (the same convention the logstash-plugins reusable CI
+# workflows use), pinned to the newest 9.6.x release tag. The env vars are
+# set at the job level so every `bundle` invocation (bundle lock/install in
+# ruby/setup-ruby and bundle exec later) evaluates the same Gemfile.
 
 name: Build Gem
 
@@ -25,12 +34,23 @@ jobs:
   build:
     name: Build gem
     runs-on: ubuntu-latest
+    env:
+      LOGSTASH_SOURCE: '1'
+      LOGSTASH_PATH: ${{ github.workspace }}/logstash-src
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check out Logstash source
+        uses: actions/checkout@v4
+        with:
+          repository: elastic/logstash
+          ref: v9.6.0
+          path: logstash-src
+          fetch-depth: 1
+
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '21'
