@@ -1,5 +1,6 @@
-# Builds the platform-java plugin gem on every push to and pull request
-# against main. This is a JRuby Logstash plugin (the gemspec sets
+# Builds the platform-java plugin gem on every push (any branch) and on
+# every pull request. The gem artifact is published only from runs on
+# main. This is a JRuby Logstash plugin (the gemspec sets
 # spec.platform = 'java'), so the job runs under JRuby: MRI cannot resolve
 # the java-platform logstash-core gem during bundle install. `rake build`
 # first vendors the required JARs (the Rakefile wires build -> install_jars,
@@ -10,10 +11,9 @@
 name: Build Gem
 
 on:
+  # No branch filter: the gem is built on every branch and every PR.
   push:
-    branches: [main]
   pull_request:
-    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -45,7 +45,10 @@ jobs:
       - name: Build the gem (vendor JARs, then package)
         run: bundle exec rake build
 
-      - name: Upload gem artifact
+      # Publish (upload the gem as a workflow artifact) only from main;
+      # other branches and PRs only verify the gem builds.
+      - name: Publish gem artifact (main only)
+        if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: logstash-input-kinesis-gem
