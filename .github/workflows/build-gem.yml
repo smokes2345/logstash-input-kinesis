@@ -5,14 +5,22 @@
 # `gem build` would ship a gem with an empty vendor/ directory. The built
 # gem is uploaded as a workflow artifact from pkg/.
 #
-# Dependencies cannot be resolved from rubygems.org alone: the gemspec
-# requires logstash-core >= 8.9.0, but rubygems.org only publishes
-# logstash-core up to 7.x. The Gemfile therefore resolves logstash-core and
-# logstash-core-plugin-api from a Logstash source checkout via
-# LOGSTASH_SOURCE=1 (the same convention the logstash-plugins reusable CI
-# workflows use), pinned to the newest 9.6.x release tag. The env vars are
-# set at the job level so every `bundle` invocation (bundle lock/install in
-# ruby/setup-ruby and bundle exec later) evaluates the same Gemfile.
+# Three constraints this workflow works around:
+#
+#   * rubygems.org has no logstash-core >= 8.9.0 (latest is 7.x), so the
+#     Gemfile's LOGSTASH_SOURCE mode resolves logstash-core and
+#     logstash-core-plugin-api from a pinned Logstash source checkout — the
+#     same convention the logstash-plugins reusable CI workflows use.
+#
+#   * The Rakefile's Maven-output workaround only supports the
+#     jar-dependencies 0.4.x/0.5.x Dependency API, but fresh resolution
+#     picks 0.6.2, which changed Dependency#new's arity. JRuby 10.0.8.0
+#     ships jar-dependencies 0.5.4 as a default gem, so JRuby is pinned to
+#     10.0.8.0 and the gem to 0.5.4 via an overlay Gemfile
+#     (Gemfile.build-gem, generated at run time, not committed).
+#
+#   * ruby/setup-ruby's bundler-cache only supports the default Gemfile, so
+#     dependency installation runs explicitly against the overlay Gemfile.
 
 name: Build Gem
 
@@ -37,6 +45,7 @@ jobs:
     env:
       LOGSTASH_SOURCE: '1'
       LOGSTASH_PATH: ${{ github.workspace }}/logstash-src
+      BUNDLE_GEMFILE: ${{ github.workspace }}/Gemfile.build-gem
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -55,11 +64,31 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Set up JRuby with bundler caching
+      - name: Set up JRuby 10.0.8.0
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: jruby
-          bundler-cache: true
+          ruby-version: jruby-10.0.8.0
+
+      - name: Install dependencies
+        run: |
+          cat > Gemfile.build-gem <<'EOF'
+          source 'https://rubygems.org'
+
+          gemspec
+
+          # The Rakefile's Maven-output workaround uses the jar-dependencies
+          # 0.4.x/0.5.x Dependency API; 0.6.2 changed Dependency#new's arity.
+          # 0.5.4 is JRuby 10.0.8.0's default gem, so pinning it avoids both
+          # the API break and a default-gem activation conflict.
+          gem 'jar-dependencies', '0.5.4'
+
+          logstash_path = ENV["LOGSTASH_PATH"] || "../../logstash"
+          if ENV["LOGSTASH_SOURCE"] && ENV["LOGSTASH_SOURCE"].to_s == "1" && Dir.exist?(logstash_path)
+            gem 'logstash-core', :path => "#{logstash_path}/logstash-core"
+            gem 'logstash-core-plugin-api', :path => "#{logstash_path}/logstash-core-plugin-api"
+          end
+          EOF
+          bundle install --jobs 4
 
       - name: Build gem
         run: bundle exec rake build
