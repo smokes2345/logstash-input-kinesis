@@ -25,6 +25,20 @@ Gem::Specification.new do |spec|
   spec.requirements << "jar 'software.amazon.kinesis:amazon-kinesis-client', '2.7.3'"
   spec.requirements << "jar 'software.amazon.awssdk:sts', '2.33.0'"
 
+  # Pin the jackson trio (databind, annotations, core) in lockstep at the same
+  # version: unpinned, these jars arrive transitively at advisory-age versions
+  # via amazon-kinesis-client -> software.amazon.glue:schema-registry-serde
+  # (mbknor-jackson-jsonschema hard-pins databind; avro rides the jackson-bom),
+  # which leaves core and databind on mismatched versions. A requirement here
+  # is a depth-1 Maven dependency, so it wins nearest-wins over those
+  # transitive edges. Clears GHSA-7hhh-6rmp-j9qf (jackson-core) and
+  # GHSA-wv8q-qhhj-9h54, GHSA-cxp5-3px4-pw24, GHSA-jjjh-jjxp-wpff
+  # (jackson-databind). Bump all three together — jackson components must
+  # share the same version.
+  spec.requirements << "jar 'com.fasterxml.jackson.core:jackson-databind', '2.18.11'"
+  spec.requirements << "jar 'com.fasterxml.jackson.core:jackson-annotations', '2.18.11'"
+  spec.requirements << "jar 'com.fasterxml.jackson.core:jackson-core', '2.18.11'"
+
   spec.add_runtime_dependency "logstash-core-plugin-api", ">= 1.60", "<= 2.99"
 
   spec.add_development_dependency 'logstash-devutils'

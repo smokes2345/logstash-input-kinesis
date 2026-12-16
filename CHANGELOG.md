@@ -1,3 +1,6 @@
+## 3.0.1
+  - Security: pin the vendored jackson jars (`jackson-core`, `jackson-databind`, `jackson-annotations`) in lockstep to `2.18.11`, clearing [GHSA-7hhh-6rmp-j9qf](https://github.com/advisories/GHSA-7hhh-6rmp-j9qf), [GHSA-wv8q-qhhj-9h54](https://github.com/advisories/GHSA-wv8q-qhhj-9h54), [GHSA-cxp5-3px4-pw24](https://github.com/advisories/GHSA-cxp5-3px4-pw24) and [GHSA-jjjh-jjxp-wpff](https://github.com/advisories/GHSA-jjjh-jjxp-wpff) — unpinned, these jars resolve transitively through the Kinesis Client Library's schema-registry dependencies at advisory-age versions
+
 ## 3.0.0
   - Migrated to Kinesis Client Library `2.7.3` (`software.amazon.kinesis`), built on the AWS SDK for Java v2 [#111](https://github.com/logstash-plugins/logstash-input-kinesis/pull/111)
   - Credentials now use the AWS SDK v2 provider chain (`DefaultCredentialsProvider`/`ProfileCredentialsProvider`) and SDK v2 STS for `role_arn`
