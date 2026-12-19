@@ -30,6 +30,10 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+  # Callable from release.yml (same repo), so the release run builds the gem
+  # with this exact toolchain instead of duplicating it. The triggers above
+  # keep working unchanged.
+  workflow_call:
 
 permissions:
   contents: read

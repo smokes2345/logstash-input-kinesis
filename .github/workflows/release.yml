@@ -1,0 +1,203 @@
+# Release: build the gem on every merge to main, tag the merged commit as
+# v<VERSION>, and publish a GitHub Release with the built .gem attached.
+#
+# Versioning: the repo-root VERSION file is the single source of truth (the
+# gemspec reads it), so the tag and the built gem cannot drift:
+#
+#   * Every push to main re-evaluates the state; a run only releases when the
+#     tag v<VERSION> does not exist yet. Ordinary merges that do not bump
+#     VERSION are skipped with a ::notice — never a failure, never a re-tag.
+#   * The release notes are the matching `## <version>` section of
+#     CHANGELOG.md; a missing section warns and falls back to a link instead
+#     of failing the run.
+#
+# The gem is built by the same reusable job CI uses
+# (.github/workflows/build-gem.yml, called with `workflow_call`), so the
+# release asset is produced by the exact toolchain that already gates main —
+# JRuby 10.0.8.0, JDK 21, Logstash v9.6.0 source checkout, jar-dependencies
+# 0.5.4 overlay — and includes the vendored jars (plain `gem build` would
+# ship an empty vendor/ directory).
+#
+# Testing: workflow_dispatch from a non-main ref builds the gem and resolves
+# the version but never tags or publishes. Dispatching on main releases for
+# real unless the dry_run box is ticked.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Build only: skip tag creation and release publishing'
+        required: false
+        type: boolean
+        default: false
+
+# contents: write lets the release job push the annotated tag and create the
+# release; the build job overrides this down to its own read-only set.
+permissions:
+  contents: write
+
+# Serialize runs so a version bump landing mid-release cannot interleave;
+# queued runs re-check the tag after the previous run finishes.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Check version / release state
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      should_release: ${{ steps.check.outputs.should_release }}
+    steps:
+      # fetch-depth: 0 fetches history and all tags, so the tag lookup below
+      # sees every release, not just ones reachable from this commit.
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Read version
+        id: version
+        run: |
+          VER="$(tr -d '[:space:]' < VERSION)"
+          echo "Version from VERSION file: ${VER}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Check for existing release tag
+        id: check
+        run: |
+          VER="${{ steps.version.outputs.version }}"
+          TAG="v${VER}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::notice::Version ${VER} is already released (tag ${TAG} exists); skipping."
+            echo "should_release=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "Version ${VER} has no release tag (${TAG}) yet; proceeding."
+            echo "should_release=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build gem
+    needs: version
+    if: needs.version.outputs.should_release == 'true'
+    # Reuses the proven Build Gem job as-is (JRuby 10.0.8.0, JDK 21,
+    # Logstash v9.6.0 source, `bundle exec rake build` with vendored jars)
+    # and uploads the artifact `logstash-input-kinesis-gem` into this run.
+    uses: ./.github/workflows/build-gem.yml
+
+  release:
+    name: Tag and publish release
+    needs: [version, build]
+    # Releases only ever happen for main: push-to-main merges, or a dispatch
+    # on main itself. A dispatch on any other branch (or a ticked dry_run box)
+    # stops after the build, so testing is side-effect free.
+    if: >-
+      needs.version.outputs.should_release == 'true' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.inputs.dry_run != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the annotated tag, create the release
+      actions: read   # download the artifact built in this run
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download built gem
+        uses: actions/download-artifact@v4
+        with:
+          name: logstash-input-kinesis-gem
+          path: pkg
+
+      - name: Resolve gem path and version from the artifact
+        id: gem
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          gems=(pkg/logstash-input-kinesis-*-java.gem)
+          if [ "${#gems[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one built gem in pkg/, found ${#gems[@]}"
+            exit 1
+          fi
+          GEM="${gems[0]}"
+          STEM="$(basename "$GEM" .gem)"
+          VER="${STEM#logstash-input-kinesis-}"
+          VER="${VER%-java}"
+          echo "Built artifact: ${GEM} (version ${VER})"
+          echo "gem=${GEM}" >> "$GITHUB_OUTPUT"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify artifact version matches the VERSION file
+        run: |
+          set -euo pipefail
+          FILE_VER="$(tr -d '[:space:]' < VERSION)"
+          GEM_VER="${{ steps.gem.outputs.version }}"
+          if [ "$FILE_VER" != "$GEM_VER" ]; then
+            echo "::error::VERSION file says ${FILE_VER} but the built gem is ${GEM_VER}; refusing to release."
+            exit 1
+          fi
+          echo "Artifact and VERSION file agree: ${GEM_VER}"
+
+      - name: Extract changelog section for release notes
+        run: |
+          set -euo pipefail
+          VER="${{ steps.gem.outputs.version }}"
+          awk -v ver="$VER" '
+            $0 == "## " ver { in_section = 1; print; next }
+            in_section && /^## / { exit }
+            in_section { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "::warning::CHANGELOG.md has no '## ${VER}' section; using default release notes."
+            printf 'See [CHANGELOG.md](https://github.com/%s/blob/main/CHANGELOG.md).\n' "$GITHUB_REPOSITORY" > release-notes.md
+          fi
+
+      - name: Guard against an existing release
+        id: guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.gem.outputs.version }}"
+          if gh release view "${TAG}" > /dev/null 2>&1; then
+            echo "::notice::Release ${TAG} already exists; skipping tag and release."
+            echo "already_released=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No existing release for ${TAG}; proceeding."
+            echo "already_released=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create and push the annotated tag
+        if: steps.guard.outputs.already_released != 'true'
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.gem.outputs.version }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::notice::Tag ${TAG} already exists; not re-tagging."
+          else
+            git tag -a "${TAG}" -m "logstash-input-kinesis ${TAG}" "${GITHUB_SHA}"
+            git push origin "${TAG}"
+          fi
+
+      - name: Create GitHub release with the gem asset
+        if: steps.guard.outputs.already_released != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="v${{ steps.gem.outputs.version }}"
+          gh release create "${TAG}" "${{ steps.gem.outputs.gem }}" \
+            --verify-tag \
+            --title "logstash-input-kinesis ${TAG}" \
+            --notes-file release-notes.md
