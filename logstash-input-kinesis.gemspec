@@ -25,6 +25,31 @@ Gem::Specification.new do |spec|
   spec.requirements << "jar 'software.amazon.kinesis:amazon-kinesis-client', '2.7.3'"
   spec.requirements << "jar 'software.amazon.awssdk:sts', '2.33.0'"
 
+  # Direct pins for artifacts that are otherwise pulled transitively at
+  # advisory-age versions. Declaring them here keeps the vendored jar graph
+  # deterministic (jar-dependencies/Maven nearest-wins at depth 1) instead of
+  # inheriting whatever a transitive dependency happens to request.
+  # jackson-databind 2.10.1 (via mbknor-jackson-jsonschema 1.0.39) -> 2.14.3:
+  #   CVE-2020-25649, CVE-2020-36518, CVE-2021-46877, CVE-2022-42003, CVE-2022-42004
+  #   (minimum patched is 2.13.4.2; 2.14.3 is the closest release that also
+  #   lines up databind/annotations with the jackson-core 2.14.3 already in the graph)
+  spec.requirements << "jar 'com.fasterxml.jackson.core:jackson-databind', '2.14.3'"
+  spec.requirements << "jar 'com.fasterxml.jackson.core:jackson-annotations', '2.14.3'"
+  spec.requirements << "jar 'com.fasterxml.jackson.core:jackson-core', '2.14.3'"
+  # netty 4.1.124.Final (via awssdk netty-nio-client 2.33.0) -> 4.1.136.Final:
+  #   CVE-2025-67735 (>= 4.1.129), CVE-2026-45416 (>= 4.1.135), CVE-2026-56819 (>= 4.1.136).
+  #   Pin the whole netty module set so the graph never mixes 4.1.124 and 4.1.136 jars.
+  %w[netty-buffer netty-codec netty-codec-http netty-codec-http2 netty-common
+     netty-handler netty-resolver netty-transport netty-transport-classes-epoll
+     netty-transport-native-unix-common].each do |artifact|
+    spec.requirements << "jar 'io.netty:#{artifact}', '4.1.136.Final'"
+  end
+  # kafka-clients 3.6.1 (via schema-registry-serde 1.1.24) -> 3.9.1:
+  #   CVE-2024-31141 (fixed >= 3.8.0), CVE-2024-56128 (3.8.0 is itself in the
+  #   affected set; fixed 3.7.2/3.8.1), CVE-2025-27818 (OSV CPE range 2.3.0 ->
+  #   fixed 3.9.1). 3.9.1 is the lowest release clearing all three rows.
+  spec.requirements << "jar 'org.apache.kafka:kafka-clients', '3.9.1'"
+
   spec.add_runtime_dependency "logstash-core-plugin-api", ">= 1.60", "<= 2.99"
 
   spec.add_development_dependency 'logstash-devutils'
